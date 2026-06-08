@@ -1,0 +1,749 @@
+---
+title: "Projekt zaliczeniowy"
+author: "Łukasz Maczek, Marta Kreis"
+date: "2025-12-03"
+output:
+  html_document:
+    toc: true
+    toc_depth: 2
+    toc_float:
+      collapsed: false
+      smooth_scroll: true
+    code_folding: hide
+  pdf_document:
+    toc: true
+    toc_depth: '2'
+---
+
+# Potrzebne biblioteki
+```{r message=FALSE, warning=FALSE}
+library(corrplot)
+library(psych)
+library(VIM)
+library(ROSE)
+library(caret)
+library(e1071)
+library(pROC)
+library(DALEX)
+library(gridExtra)
+library(rpart)
+library(vip)
+library(rattle)
+library(randomForest)
+```
+
+
+# Wstęp
+
+Celem niniejszego projektu jest analiza zestawu danych diabetes.csv, pochodzącego z klasycznego zbioru Pima Indians Diabetes Database. Zbiór ten dotyczy pacjentek w wieku od 21 lat z Pima Indian heritage (w stanie Arizona) oraz zawiera informacje kliniczne i demograficzne, które mogą mieć wpływ na rozwój cukrzycy typu 2. Zmienną prognozowaną jest `Outcome` – wskaźnik obecności cukrzycy (1 – wystąpienie, 0 – brak).
+
+
+# EDA
+
+## Opis zmiennych
+
+Zestaw danych składa się z 768 obserwacji oraz zawiera 9 zmiennych, z których 8 jest numerycznych, natomiast dziewiąta zmienna, która jest docelowa, jest zmienną binarną. Te zmienne to:
+
+- **Pregnancies** – liczba ciąż danej pacjentki.
+- **Glucose** – poziom glukozy we krwi (mg/dL) zmierzony w teście doustnego obciążenia glukozą.
+- **BloodPressure** – ciśnienie krwi (mm Hg) zmierzone na poziomie ramienia.
+- **SkinThickness** – grubość fałdu skórnego na tricepsie (mm), używana do oceny tkanki tłuszczowej podskórnej.
+- **Insulin** – poziom insuliny we krwi (µU/mL) mierzony na czczo.
+- **BMI** – wskaźnik masy ciała (Body Mass Index), obliczany jako masa [kg] / $wzrost^2$ [$m^2$].
+- **DiabetesPedigreeFunction** – funkcja pokrewieństwa, wskazuje genetyczne ryzyko cukrzycy w rodzinie.
+- **Age** – wiek pacjentki (lata).
+- **Outcome** – zmienna docelowa (0 lub 1) - 1 kiedy cukrzyca występuje oraz 0 gdy nie.
+
+```{r}
+#Wczytanie danych
+dane_diabetes = read.csv("diabetes.csv", dec = ".")
+summary(dane_diabetes)
+head(dane_diabetes)
+dane_diabetes$Outcome = as.factor(dane_diabetes$Outcome)
+summary(dane_diabetes)
+```
+
+## Statystyki opisowe
+
+W celu obliczenia statystyk opisowych skorzystano z funkcji `describe` z pakietu `psych`. Zmienne charakteryzują się wysokim odchyleniem standardowym, gdzie przoduje poziom insuliny. Wartośc mediany jest zbliżona do wartości średniej dla wszystkich zmiennych oprócz poziomu insuliny, co wskazuje na prawdopodobne występowanie znaczących wartości odstających w przypadku tej zmiennej. Silną skośnością prawostronną charakteryzują się zmienne Pregnancies, Insulin, DiabetesPedigreeFunction oraz Age. Natomiast skośnością lewsotronną zmienna BloodPressure. Wysoką wartością kurtozy (ekscesa) charakteryzują się zmienne BloodPressure, Insulin, BMI oraz DiabetesPedigreeFunction. Świadczyć to może o wysokiej koncentracji obserwacji wokół średniej w przypadku tych zmiennych.  Patrząc na wartości minimalne można zauważyć, że dla niektórych zmiennych, tj. liczby ciąży, glukozy, ciśnienia krwi, grubości skóry, insuliny oraz BMI wartość minimalna wynosi 0. Dla pierwszej wymienionej zmiennej nie jest to niczym dziwnym, ponieważ nie każda kobieta musi być w ciąży, natomiast w przypadku pozostałych zmiennych wartości minimalne równe 0 świadczą najprawdopodobniej o brakującej wartości.
+
+```{r}
+statystyki_opisowe = describe(dane_diabetes[,-9])
+statystyki_opisowe
+```
+
+## Wykresy gęstości
+
+Wykresy gęstości wskazały, że większość zmiennych nie ma rozkładu zbliżonego do symetrycznego, co potwierdza wcześniejsze interpretacje skośności i kurtozy. Rozkład zmiennej SkinThickness przypomina rozkład skrzypcowy, gdzie wyłaniają się dwie koncentracje wartości. Po wykresach można przewidywać, że występują wartości odstające dla prawdopodobnie każdej zmiennej, o czym świadczą liczne "ogony" wykresów. 
+
+```{r}
+par(mfrow = c(3, 3), mar = c(3, 3, 2, 1))
+
+for (i in seq_along(dane_diabetes[,-9])) {
+  plot(
+    density(dane_diabetes[,-9][[i]], na.rm = TRUE),
+    main = names(dane_diabetes[,-9])[i],
+    xlab = ""
+  )
+}
+```
+
+## Wykresy pudełkowe
+
+Wykresy pudełkowe wskazały występowanie wartości odstających dla każdej zmiennej, w szczególności licznych dla zmiennych Insulin, BMI, DiabetesPedigreeFunction oraz Age. Dla zmiennych Pregnancies, Insulin, SkinThickness, DiabetesPedigreeFunction oraz Age widoczne jest przesunięcie linii (oznaczającej medianę) względem środka pudełka. Wskazuje to na niesymetryczność rozkładów tych zmiennych, na co wskazywały również wykresy gęstości.
+
+```{r}
+par(mfrow = c(3, 3), mar = c(4, 2, 2, 1))
+
+for (i in seq_along(dane_diabetes[,-9])) {
+  boxplot(
+    dane_diabetes[,-9][[i]],
+    main = names(dane_diabetes[,-9])[i],
+    horizontal = TRUE
+  )
+}
+```
+
+## Poziom zbalansowania zbioru
+
+Zbiór jest niezbalansowany, około 65% badanych kobiet nie miało cukrzycy, natomiast blisko 35% ją miało. Zatem grupa kobiet bez cukrzycy jest prawie 2 razy bardziej liczna, co może skutkować błędnym dopasowaniem modelu.
+
+```{r}
+prop.table(table(dane_diabetes$Outcome))
+```
+
+## Korelacja między zmiennymi
+
+Zmienne nie są ze sobą znacząco skorelowane. Najsilniejszą (jednak nadal w znaczącym stopniu) dodatnią korelacją charakteryzują się zmienne Pregnancies i Age, Insulin i SkinThickness, BMI i SkinThickness oraz Glucose i Insulin. 
+
+```{r}
+korelacja = cor(dane_diabetes[, -ncol(dane_diabetes)], use = "complete.obs")
+corrplot(korelacja, method = "color", type = "upper", addCoef.col = T,
+         number.cex = 0.7)
+```
+
+## Wpływ poszczególnych zmiennych na zmienną Outcome
+
+Na podstawie wykresów pudełkowych dla poszczególnych wartości zmiennej wynikowej zauważyć można że kobiety mające cukrzycę charakteryzowały się przeciętnie większą liczbą ciąży, wyższym poziomem glukozy i wiekiem. Jest zatem szansa że są to zmienne, które najmocniej wpływają na występowanie cukrzycy, jednakże są to na razie luźne dywagacje. Zauważalne jest przesunięcie linii (mediany) w dół w przypadku pudełka dla poziomu insuliny u kobiet z cukrzycą. Jest to najprawdopodobniej związane ze wspomnianymi wcześniej brakami danych oznaczonymi za pomocą wartości 0. Najwięcej tych braków jest zatem najprawdopodobniej właśnie w grupie kobiet z cukrzycą dla zmiennej Insulin.
+
+```{r}
+par(mfrow = c(3, 3), mar = c(4, 4, 2, 1))
+
+for (i in seq_along(dane_diabetes[, -9])) {
+  boxplot(dane_diabetes[, -9][[i]] ~ dane_diabetes$Outcome,
+          main = names(dane_diabetes[, -9])[i],
+          xlab = "Outcome",
+          ylab = "")
+}
+
+par(mfrow = c(1, 1))
+```
+
+
+# Przygotowanie danych
+
+Dane posiadają wartości liczne wartości odstające, a także ukryte braki danych. Dodatkowo sam zbiór jest niezbalansowany. Sam zbiór danych wymaga zatem pewnych przekształceń, które zostaną wprowadzone w kolejnych krokach.
+
+## Braki danych
+
+Nie widać występowania braków danych, jednak jest to najprawdopodobniej spowodowane sposobem oznaczania braków poprzez wartość 0.
+
+```{r}
+colSums(is.na(dane_diabetes))
+```
+
+## Przekształcenie nietypowych wartości zmiennych
+
+Przekształcone zatem zostaną wartości 0 na NA, dla zmiennych gdzie wartość 0 nie ma najmniejszego sensu i jest niemożliwa do osiągnięcia. Po przeksztalceniu zauważyć można że występują liczne braki danych w szczególności dla zmiennej Insulin oraz SkinThickness.
+
+```{r}
+zmienne_zero = c("Glucose", "BloodPressure", "SkinThickness",
+                  "Insulin", "BMI")
+
+dane_diabetes[zmienne_zero] = lapply(dane_diabetes[zmienne_zero], 
+                                        function(x) ifelse(x == 0, NA, x))
+
+colSums(is.na(dane_diabetes))
+
+```
+
+Usunięcie obserwacji odstających skutkowałoby zdecydowanie zbyt dużą utratą informacji, więc skorzystano z metody knn, z liczbą sąsiadów równą 5, do uzupełnienia brakujących wartości.
+
+```{r}
+set.seed(12345)
+dane_diabetes = kNN(dane_diabetes, k = 5, imp_var = FALSE)
+
+colSums(is.na(dane_diabetes))
+
+describe(dane_diabetes)
+```
+
+## Wartości odstające
+
+Z uwagi na dużą liczbę wartości odstających skorzystano z przesunięcia outlierów na końcówki wąsa (winsoryzacja).
+
+```{r}
+#Funkcja do usuwania wartości odstających z wykorzystaniem przesunięcia
+winsorize_boxplot = function(x) {
+  q = quantile(x, c(0.25, 0.75), na.rm = TRUE)
+  iqr = q[2] - q[1]
+  lower = q[1] - 1.5 * iqr
+  upper = q[2] + 1.5 * iqr
+  pmin(pmax(x, lower), upper)
+}
+
+
+#usunięcie wartości odstających
+dane_diabetes_wins = dane_diabetes
+dane_diabetes_wins[, -9] = lapply(dane_diabetes[, -9], winsorize_boxplot)
+
+#funkcja do porównania wykresów pudełkowych
+porownaj_boxploty = function(x_org, x_wins, nazwa) {
+  zakres = range(x_org, x_wins, na.rm = TRUE)
+  
+  par(mfrow = c(1, 2))
+  boxplot(x_org,
+          main = paste(nazwa, "– oryginalne"),
+          ylim = zakres)
+  
+  boxplot(x_wins,
+          main = "po winsoryzacji",
+          ylim = zakres)
+}
+
+#wykresy przed i po usunięciu outlierów
+#pregnancies
+porownaj_boxploty(dane_diabetes$Pregnancies,
+                  dane_diabetes_wins$Pregnancies,
+                  "Pregnancies")
+
+#glucose
+porownaj_boxploty(dane_diabetes$Glucose,
+                  dane_diabetes_wins$Glucose,
+                  "Glucose")
+
+#bloodpressure
+porownaj_boxploty(dane_diabetes$BloodPressure,
+                  dane_diabetes_wins$BloodPressure,
+                  "BloodPressure")
+
+#skinthickness
+porownaj_boxploty(dane_diabetes$SkinThickness,
+                  dane_diabetes_wins$SkinThickness,
+                  "Skin")
+
+#insulin
+porownaj_boxploty(dane_diabetes$Insulin,
+                  dane_diabetes_wins$Insulin,
+                  "Insulin")
+
+#bmi
+porownaj_boxploty(dane_diabetes$BMI,
+                  dane_diabetes_wins$BMI,
+                  "BMI")
+
+#diabetes pedigree function
+porownaj_boxploty(dane_diabetes$DiabetesPedigreeFunction,
+                  dane_diabetes_wins$DiabetesPedigreeFunction,
+                  "DiabetesPedigreeFunction")
+
+#age
+porownaj_boxploty(dane_diabetes$Age,
+                  dane_diabetes_wins$Age,
+                  "Age")
+
+par(mfrow = c(1, 1))
+```
+
+## Porównanie wykresów gęstości (z i bez wartości odstających)
+
+Zauważyć można drobną różnicę w wykresach gęstości zmiennych. Są to jednak subtelne różnice, które jak można było się spodziewać, ograniczyły liczbę obserwacji na "ogonach".
+
+```{r}
+#funkcja do porównania wykresów gęstości
+porownaj_gestosci = function(x_org, x_wins, nazwa) {
+  zakres_x = range(x_org, x_wins, na.rm = TRUE)
+  
+  par(mfrow = c(1, 2))
+  
+  plot(
+    density(x_org, na.rm = TRUE),
+    xlim = zakres_x,
+    main = paste(nazwa, "– oryginalne"),
+    xlab = nazwa
+  )
+  
+  plot(
+    density(x_wins, na.rm = TRUE),
+    xlim = zakres_x,
+    main = "po winsoryzacji",
+    xlab = nazwa
+  )
+}
+
+#Wykresy gęstości przed i po
+# pregnancies
+porownaj_gestosci(dane_diabetes$Pregnancies,
+                  dane_diabetes_wins$Pregnancies,
+                  "Pregnancies")
+
+# glucose
+porownaj_gestosci(dane_diabetes$Glucose,
+                  dane_diabetes_wins$Glucose,
+                  "Glucose")
+
+# blood pressure
+porownaj_gestosci(dane_diabetes$BloodPressure,
+                  dane_diabetes_wins$BloodPressure,
+                  "BloodPressure")
+
+# skin thickness
+porownaj_gestosci(dane_diabetes$SkinThickness,
+                  dane_diabetes_wins$SkinThickness,
+                  "SkinThickness")
+
+# insulin
+porownaj_gestosci(dane_diabetes$Insulin,
+                  dane_diabetes_wins$Insulin,
+                  "Insulin")
+
+# BMI
+porownaj_gestosci(dane_diabetes$BMI,
+                  dane_diabetes_wins$BMI,
+                  "BMI")
+
+# diabetes pedigree function
+porownaj_gestosci(dane_diabetes$DiabetesPedigreeFunction,
+                  dane_diabetes_wins$DiabetesPedigreeFunction,
+                  "DiabetesPedigreeFunction")
+
+# age
+porownaj_gestosci(dane_diabetes$Age,
+                  dane_diabetes_wins$Age,
+                  "Age")
+
+par(mfrow=c(1,1))
+```
+
+# Podział na zbiór uczący i testowy
+
+W następnym kroku dokonano podziału na zbiór uczący i testowy. Zbiór uczący zawierał 80% obserwacji, natomiast testowy 20%. Zbiory jednak nadal są niezbalansowane.
+
+```{r}
+set.seed(12345)
+
+indeks_train = sample(
+  seq_len(nrow(dane_diabetes_wins)),
+  size = 0.8 * nrow(dane_diabetes_wins)
+)
+
+train = dane_diabetes_wins[indeks_train, ]
+test  = dane_diabetes_wins[-indeks_train, ]
+
+prop.table(table(train$Outcome))
+prop.table(table(test$Outcome))
+```
+
+# Balansowanie zbioru
+
+Aby otrzymać pewniejsze predykcje i wyniki zbalansowano zbiór za pomocą oversamplingu. Oversampling został wybrany z uwagi na liczbę danych, która nie jest bardzo duża, więc inne metody mogłyby powodować utratę sporej informacji. Do oversamplingu wykorzystano funkcję `ovun.sample()` z pakietu `ROSE`. Zbalansowany zbiór zawierał około 48% kobiet bez cukrzycy oraz 52% kobiet z cukrzycą.
+
+```{r}
+set.seed(12345)
+#liczba obserwacji w zbiorze treningowym
+nrow(train)
+dane_diabetes_bal = ovun.sample(Outcome ~., data = train, method = "over")$data
+#liczba obserwacji w zbiorze treningowym po zbalansowaniu
+nrow(dane_diabetes_bal)
+prop.table(table(dane_diabetes_bal$Outcome))
+```
+
+
+```{r}
+#funkcja licząca miary klasyfikacji
+calc_metrics = function(true, pred, model_name, set_name) {
+  cm = confusionMatrix(pred, true, positive = "1")
+  
+  data.frame(
+    Model = model_name,
+    Set = set_name,
+    Accuracy = round(cm$overall["Accuracy"], 5),
+    Sensitivity = round(cm$byClass["Sensitivity"], 5),
+    Specificity = round(cm$byClass["Specificity"], 5)
+  )
+}
+```
+
+
+# Model SVM - Jądro radialne
+
+Jednym z utworzonych modeli był model jądra radialnego, oparty na algorytmie SVM. Model osiągnął skuteczność na poziomie około 80% co jest naprawdę dobrym wynikiem. Model charakteryzował się również wysoką specyficznością na poziomie około 89%, jednak dosyć słabo w modelu wypadła czułość, który była na poziomie jedynie około 63%. W kontekście modelu, który ma wykrywać cukrzycę jest to przeciętny wynik. Model osiągał lepsze wyniki miar klasyfikacji na zbiorze uczącym, jednak nie różniły się one znacząco od wyników na zbiorze testowym. Świadczyć to może o tym, że model był lekko przeuczony. 
+
+```{r}
+results = data.frame()
+
+model_svm = svm(Outcome ~., data = dane_diabetes_bal, kernel = "radial",
+                probability = T)
+
+pred_train_svm = predict(model_svm, newdata = dane_diabetes_bal)
+pred_test_svm = predict(model_svm, newdata = test)
+
+results <- rbind(results,
+                 calc_metrics(dane_diabetes_bal$Outcome, pred_train_svm, "SVM_Radialne", "Train"),
+                 calc_metrics(test$Outcome, pred_test_svm, "SVM_Radialne", "Test")
+)
+rownames(results) = NULL
+results
+```
+
+
+## Analiza jakości klasyfikacji
+
+### ROC i AUC
+
+Wykres krzywej ROC i wartość AUC świadczą o dobrym dopasowaniu modelu do danych.
+
+```{r}
+prob_test_svm = predict(model_svm, newdata = test, decision.values = TRUE, probability = TRUE)
+roc_test = roc(test$Outcome, attr(prob_test_svm, "probabilities")[,2])
+
+plot(roc_test, main = "ROC SVM RBF - Test")
+auc(roc_test)
+```
+
+## Interpretowalność modelu
+
+W celu interpretowania wyników modelu skorzystano z 3 metod: PCP, PDP oraz wartości SHAT.
+
+### PCP - ceteris paribus
+
+Metoda PCP pozwala interpretować wpływ zmiennej dla konkretnej osoby. Np. Jak zmieniłoby się prawdopodobieństwo posiadania cukrzycy, gdyby konkretna osoba była starsza? Metoda ta zatem pokazuje potencjalny wpływ konkretnej zmiennej dla danej osoby na prawdopodobieństwo wystąpienia efektu docelowego (tutaj cukrzyca) przy założeniu że pozostałe zmienne są stałe (ceteris paribus).
+
+Do analizy wybrano kobietę z pozycji dziesiątej o wartościach zmiennych podanych poniżej, która była chora na cukrzycę.
+
+```{r}
+explain_svm = explain(model = model_svm,
+                       data = train[,-9],
+                       y = train$Outcome,
+                       type = "classification",
+                       label = "SVM Radial")
+
+obs = train[10,]
+obs
+```
+
+Interpretacja dla poszczególnych zmiennych:
+
+- Pregnancies - Dla wybranej kobiety niskie liczby ciąży oraz liczba ciąży powyżej około 8 powodują obniżenie prawdopodobieństwa posiadania cukrzycy, ceteris paribus. Największe ryzyko występowania cukrzycy ta kobieta miałaby, gdyby przebyła 8 ciąży.
+- Glucose - Gdyby wybrana kobieta miała niższy poziom glukozy to jej prawdopodobieństwo na występowanie cukrzycy byłoby niższe, ceteris paribus.
+- BloodPressure - Niższe ciśnienie krwi u wybranej kobiety spowodowałoby obniżenie ryzyka wystąpienia cukrzycy, ceteris paribus.
+- SkinThickness - W przypadku gdy badana kobieta miałaby grubszy fałd skórny niż ma w rzeczywistości oraz gdyby grubość fałdu była niższa niż około 23 mm to miałaby mniejsze ryzyko wystąpienia cukrzycy, ceteris paribus.
+- Insulin - Gdyby wybrana kobieta miała poziom insuliny niższy niż około 150 to miałaby mniejszą szansę na wystąpienie cukrzycy, ceteris paribus.
+- BMI - W przypadku gdy badana kobieta miałaby BMI większe niż obecnie lub mniejsze niż około 31 to jej prawdopodobieństwo na występowanie cukrzycy byłoby niższe, ceteris paribus.
+- DiabetesPedigreeFunction - Gdyby wybrana kobieta miała wyższą wartość funkcji pokrewieństwa to miałaby mniejsze prawdopodobieństwo na wystąpienie cukrzycy, ceteris paribus.
+- Age - Gdyby badana kobieta była młodsza niż jest obecnie lub była starsza niż około 52 lata to jej prawdopodobieństwo na wystąpienie cukrzycy byłoby niższe, ceteris paribus.
+
+```{r}
+#pregnancies
+pcp_svm_pregnancies = predict_profile(explainer = explain_svm,
+                              new_observation = obs)
+plot(pcp_svm_pregnancies, variables = c("Pregnancies"))
+
+#glucose
+pcp_svm_glucose = predict_profile(explainer = explain_svm,
+                                  new_observation = obs)
+plot(pcp_svm_glucose, variables = c("Glucose"))
+
+#blood pressure
+pcp_svm_blood = predict_profile(explainer = explain_svm,
+                              new_observation = obs)
+plot(pcp_svm_blood, variables = c("BloodPressure"))
+
+#skin thickness
+pcp_svm_skin = predict_profile(explainer = explain_svm,
+                              new_observation = obs)
+plot(pcp_svm_skin, variables = c("SkinThickness"))
+
+#insulin
+pcp_svm_insulin = predict_profile(explainer = explain_svm,
+                              new_observation = obs)
+plot(pcp_svm_insulin, variables = c("Insulin"))
+
+#bmi
+pcp_svm_bmi = predict_profile(explainer = explain_svm,
+                              new_observation = obs)
+plot(pcp_svm_bmi, variables = c("BMI"))
+
+#diabetes pedigree function
+pcp_svm_pedFun = predict_profile(explainer = explain_svm,
+                              new_observation = obs)
+plot(pcp_svm_pedFun, variables = c("DiabetesPedigreeFunction"))
+
+#age
+pcp_svm_age = predict_profile(explainer = explain_svm,
+                       new_observation = obs)
+plot(pcp_svm_age, variables = c("Age"))
+```
+
+
+### PDP - wykresy częściowe zmiennej
+
+Metoda PDP pozwala na interpretację zmiennych (które są uśrednione) dla całości modelu, zatem nie jedynie dla konkretnej osoby. Wskazuje wpływ na średnie prawdopodobieństwo zmiennej docelowej.
+
+Interpretacja dla poszczególnych zmiennych:
+
+- Pregnancies - Im wyższa liczba ciąży, tym większe średnie prawdopodobieństwo wystąpienia cukrzycy.
+- Glucose - Im wyższy poziom glukozy, tym większe średnie prawdopodobieństwo na wystąpienie cukrzycy.
+- BloodPressure - Najwyższa średnia szansa na wystąpienie cukrzycy dla ciśnienia krwi równego około 70 mm Hg. Wartości niższe lub wyższe powodują zmniejszenie średniego prawdopodobieństwa wystąpienia cukrzycy.
+- SkinThickness - Generalnie im grubszy fałd skórny tym wyższe średnie prawdopodobieństwo na wystąpienie cukrzycy. Jest to jednak do momentu około 35 mm, potem odwrotne zjawisko (spadek średniego prawdopodobieństwa).
+- Insulin - Im wyższy poziom insuliny tym większe średnie prawdopodobieństwo wystąpienia cukrzycy. Jednakże od około 200 (µU/mL) odwrotna zależność.
+- BMI - Im wyższe BMI tym większe średnie prawdopodobieństwo wystąpienia cukrzycy.
+- DiabetesPedigreeFunction - Im wyższa wartość funkcji pokrewieństwa tym większa średnia szansa na wystąpienie cukrzycy.
+- Age - Najwyższa średnia szansa na wystąpienie cukrzycy dla wieku około 47 lat. Wartości niższe lub wyższe powodują zmniejszenie średniego prawdopodobieństwa wystąpienia cukrzycy.
+
+```{r}
+pdp_svm_pregnancies = model_profile(explainer = explain_svm, variables = "Pregnancies")
+plot(pdp_svm_pregnancies)
+
+pdp_svm_glucose = model_profile(explainer = explain_svm, variables = "Glucose")
+plot(pdp_svm_glucose)
+
+pdp_svm_bloodpr = model_profile(explainer = explain_svm, variables = "BloodPressure")
+plot(pdp_svm_bloodpr)
+
+pdp_svm_skin = model_profile(explainer = explain_svm, variables = "SkinThickness")
+plot(pdp_svm_skin)
+
+pdp_svm_insulin = model_profile(explainer = explain_svm, variables = "Insulin")
+plot(pdp_svm_insulin)
+
+pdp_svm_bmi = model_profile(explainer = explain_svm, variables = "BMI")
+plot(pdp_svm_bmi)
+
+pdp_svm_pedFun = model_profile(explainer = explain_svm, variables = "DiabetesPedigreeFunction")
+plot(pdp_svm_pedFun)
+
+pdp_svm_age = model_profile(explainer = explain_svm, variables = "Age")
+plot(pdp_svm_age)
+```
+
+
+### Wartości SHAP
+
+Wykresy wartości SHAP wskazują na wpływ wartości poszczególnych zmiennych na wynik końcowy dla konkretnej, wybranej osoby.
+
+Dla wybranej wcześniej kobiety największy wpływ na zwiększenie szansy na cukrzycę miała liczb przebytych ciąży (~ +12,5%). Podobnie wysokim wpływem na zwiększenie szansy na cukrzycę dla wybranej kobiety, charakteryzowały się zmienne Glucose (~ +12%), Insulin (~ +8%) oraz Age (~ +8%). Nieco mniejszy wpływ miały zmienne BMI (~ +5%), DiabetesPedigreeFunction (~ +4%), BloodPressure (~ +2%) oraz SkinThickness (~ +1,5%). Zauważyć zatem można, że dla wybranej kobiety w wieku 38 lat, wszystkie zmienne wpływały na zwiększenie prawdopodobieństwa wystąpienia cukrzycy.
+
+```{r}
+obs
+
+predict(model_svm, obs, probability = T)
+
+set.seed(12345)
+shap_svm = predict_parts(explainer = explain_svm, 
+                      new_observation = obs, 
+                      type = "shap")
+plot(shap_svm, show_boxplots = FALSE)
+```
+
+# Model Drzewa decyzyjnego
+
+Drugim z zastosowanych modeli jest Drzewo Decyzyjne. Jest to metoda o wysokiej interpretowalności, pozwalająca na graficzne przedstawienie ścieżki decyzyjnej. Model został zbudowany na zbiorze zbalansowanym (dane_diabetes_bal), aby zapewnić lepszą rozpoznawalność klasy mniejszościowej (osób chorych). 
+
+Model ten osiągnął ogólną dokładność na poziomie około 79%. Co niezwykle istotne w diagnostyce medycznej, model ten charakteryzuje się bardzo wysoką czułością na poziomie aż 85%. Oznacza to, że drzewo decyzyjne znacznie lepiej radzi sobie z identyfikacją kobiet faktycznie chorych na cukrzycę niż bazowy model SVM (63%). Odbyło się to jednak kosztem specyficzności, która spadła do 76%, co sugeruje większą liczbę wyników fałszywie dodatnich.
+
+```{r}
+# Budowa modelu na zbiorze zbalansowanym
+model_tree = rpart(Outcome ~ ., 
+                   data = dane_diabetes_bal, 
+                   method = "class")
+
+fancyRpartPlot(model_tree, sub = NULL, main = "Drzewo decyzyjne - Klasyfikacja Cukrzycy")
+```
+
+## Analiza jakości klasyfikacji
+
+Model drzewa decyzyjnego wykazuje charakterystyczny kształt krzywej ROC, który jest mniej wygładzony niż w przypadku modeli probabilistycznych, co wynika ze skokowej natury progów decyzyjnych w liściach drzewa. Mimo to, wartość AUC na poziomie 0.812 świadczy o bardzo dobrej zdolności separacyjnej modelu.
+
+Warto zwrócić uwagę na fakt, że dzięki balansowaniu zbioru (oversampling), drzewo decyzyjne uzyskało najwyższą czułość (Sensitivity = 0.85) spośród wszystkich modeli. Z medycznego punktu widzenia jest to cecha pożądana – model poprawnie identyfikuje 85% kobiet chorych, co minimalizuje ryzyko przeoczenia choroby (błąd II rodzaju). Ceną za tak wysoką czułość jest jednak niższa specyficzność (76%), co oznacza częstsze kierowanie osób zdrowych na dodatkowe badania.
+
+
+```{r}
+# Predykcja dla drzewa
+pred_train_tree = predict(model_tree, newdata = train, type = "class")
+pred_test_tree = predict(model_tree, newdata = test, type = "class")
+
+# Dodanie wyników do tabeli zbiorczej
+results = rbind(results,
+                calc_metrics(train$Outcome, pred_train_tree, "Drzewo_Decyzyjne", "Train"),
+                calc_metrics(test$Outcome, pred_test_tree, "Drzewo_Decyzyjne", "Test")
+)
+
+# Krzywa ROC dla Drzewa
+prob_test_tree = predict(model_tree, newdata = test, type = "prob")
+roc_tree = roc(test$Outcome, prob_test_tree[,2])
+plot(roc_tree, col = "red", lty = 2)
+legend("bottomright", legend=c("Drzewo decyzyjne"), col=c( "red"), lty=1:2)
+```
+
+## Interpretowalność modelu
+
+W modelu drzewa decyzyjnego hierarchia zmiennych jest bardzo wyraźna. Głównym węzłem podziału, a zarazem najważniejszą zmienną, jest poziom glukozy (Glucose). Kolejne istotne zmienne to wskaźnik masy ciała (BMI) oraz wiek (Age). Wykres ważności zmiennych potwierdza, że model opiera swoje decyzje głównie na tych trzech parametrach klinicznych, co jest zgodne z wiedzą medyczną dotyczącą czynników ryzyka cukrzycy typu 2.
+
+```{r}
+# Interpretowalność Drzewa (Ważność zmiennych)
+vip(model_tree, num_features = 8, geom = "point") + 
+  theme_minimal() + labs(title = "Ważność zmiennych - Drzewo Decyzyjne")
+
+```
+
+# Model Lasu losowego
+
+Ostatnim modelem prezentowanym jest las losowy, będący algorytmem zespołowym. Został on wybrany ze względu na swoją odporność na przeuczenie oraz zdolność do wychwytywania nieliniowych zależności między zmiennymi. 
+
+Las losowy osiągnął dokładność 78.5% na zbiorze testowym. Model ten wykazuje się wysoką specyficznością 85%, jednak jego czułość 66.7% jest niższa niż w przypadku pojedynczego drzewa decyzyjnego, choć nadal nieco wyższa niż w modelu SVM. Można uznać go za model wyważony, który stara się utrzymać kompromis między wykrywaniem chorych a unikaniem błędnych diagnoz u osób zdrowych.
+
+```{r}
+set.seed(12345)
+model_rf = randomForest(Outcome ~ ., 
+                        data = dane_diabetes_bal, 
+                        ntree = 500, 
+                        importance = TRUE)
+```
+
+## Analiza jakości klasyfikacji
+
+Model lasu losowego (Random Forest) osiągnął najwyższą wartość wskaźnika AUC 0.865, co czyni go najbardziej stabilnym klasyfikatorem w zestawieniu. Krzywa ROC dla tego modelu jest najbardziej wybrzuszona w kierunku lewego górnego rogu, co sugeruje, że model ten najlepiej radzi sobie z zachowaniem wysokiej precyzji przy różnych progach odcięcia.
+
+W porównaniu do pojedynczego drzewa, las losowy oferuje lepszą specyficzność 85%, co oznacza, że rzadziej generuje fałszywe alarmy u osób zdrowych. Jest to model o najbardziej zrównoważonym profilu a mianowicie łączy w sobie zalety wysokiej ogólnej dokładności z solidną zdolnością do rozróżniania obu klas. Wyniki na zbiorze uczącym-dokładność ok. 99% sugerują pewne przeuczenie, jednak stabilne wyniki na zbiorze testowym potwierdzają, że las losowy dobrze generalizuje wiedzę na nowe dane.
+
+```{r}
+# Predykcja
+pred_train_rf = predict(model_rf, newdata = train)
+pred_test_rf = predict(model_rf, newdata = test)
+
+# Dodanie wyników do tabeli
+results = rbind(results,
+                calc_metrics(train$Outcome, pred_train_rf, "Random_Forest", "Train"),
+                calc_metrics(test$Outcome, pred_test_rf, "Random_Forest", "Test")
+)
+
+# ROC dla Lasu Losowego
+prob_test_rf = predict(model_rf, newdata = test, type = "prob")
+roc_rf = roc(test$Outcome, prob_test_rf[,2])
+plot(roc_rf, col = "blue")
+legend("bottomright", legend=c("Las losowy"), col=c( "blue"), lty=1:2)
+```
+
+## Interpretowalność modelu
+
+Analiza wartości SHAP dla modelu RF (przeprowadzona dla tej samej kobiety co przy SVM) pozwala na porównanie, jak różne algorytmy interpretują ten sam przypadek. Przypomnijmy: pacjentka 216 ma 38 lat, 12 ciąż i poziom glukozy 151.
+
+Dla lasu losowego, podobnie jak w SVM, kluczowymi czynnikami zwiększającymi prawdopodobieństwo cukrzycy u tej kobiety są Glucose oraz Pregnancies. Co ciekawe, las losowy przypisuje jeszcze większą wagę zmiennej Age. Zgodność obu modeli co do wpływu tych zmiennych zwiększa wiarygodność predykcji.
+
+```{r}
+
+explain_rf = explain(model = model_rf,
+                     data = train[,-9],
+                     y = as.numeric(train$Outcome)-1,
+                     label = "Random Forest")
+
+# SHAP dla Lasu Losowego dla tej samej obserwacji co w SVM
+shap_rf = predict_parts(explainer = explain_rf, 
+                        new_observation = obs, 
+                        type = "shap")
+plot(shap_rf)
+
+# Wykres częściowej zależności (PDP) dla najważniejszej zmiennej 
+pdp_rf_glucose = model_profile(explainer = explain_rf, variables = "Glucose")
+plot(pdp_rf_glucose)
+
+```
+
+Wykres częściowej zależności (PDP) dla glukozy.
+
+Wykres PDP dla najważniejszej zmiennej (Glucose) w lesie losowym pokazuje wyraźny, nieliniowy trend: prawdopodobieństwo wystąpienia cukrzycy gwałtownie rośnie, gdy poziom glukozy przekracza wartość ok. 120-130 mg/dL, a następnie stabilizuje się na wysokim poziomie.
+
+# Porównanie modelii i podsumowanie
+
+```{r}
+# Wyświetlenie końcowej tabeli wyników (Tylko zbiór testowy)
+porownanie_final = results[results$Set == "Test", ]
+print("Porównanie jakości modeli na zbiorze testowym:")
+print(porownanie_final)
+
+# Porównanie wykresów
+
+
+#Porównanie miar jakości modelu
+porownanie_final = results[results$Set == "Test", ]
+porownanie_final = unique(porownanie_final)
+
+dane_wykres = as.matrix(porownanie_final[, c("Accuracy", "Sensitivity", "Specificity")])
+
+rownames(dane_wykres) = porownanie_final$Model
+rownames(dane_wykres) = gsub("SVM_Radialne", "SVM (Radialne)", rownames(dane_wykres))
+rownames(dane_wykres) = gsub("Drzewo_Decyzyjne", "Drzewo Decyzyjne", rownames(dane_wykres))
+rownames(dane_wykres) = gsub("Random_Forest", "Las Losowy", rownames(dane_wykres))
+
+colnames(dane_wykres) = c("Dokładność", "Czułość", "Specyficzność")
+
+par(mar = c(6, 4, 4, 2)) 
+barplot(t(dane_wykres), 
+        beside = TRUE, 
+        col = c("grey", "red", "blue"), 
+        main = "Porównanie miar jakości modeli",
+        ylab = "Wartość",
+        ylim = c(0, 1.1),
+        las = 1)
+
+legend("top", 
+       legend = colnames(dane_wykres), 
+       fill = c("grey", "red", "blue"),
+       bty = "n", 
+       horiz = TRUE,
+       cex = 0.9)
+#Zbiorcze zestawienie krzywych ROC
+plot(roc_test, col = "black", lwd = 2, main = "Zbiorcze zestawienie krzywych ROC")
+plot(roc_tree, add = TRUE, col = "red", lty = 2, lwd = 2)
+plot(roc_rf, add = TRUE, col = "blue", lwd = 2)
+abline(a = 0, b = 1, lty = 3, col = "grey")
+legend("bottomright", 
+       legend = c(paste("SVM (AUC:", round(auc(roc_test), 3), ")"), 
+                  paste("Drzewo (AUC:", round(auc(roc_tree), 3), ")"), 
+                  paste("Las Losowy (AUC:", round(auc(roc_rf), 3), ")")), 
+       col = c("black", "red", "blue"), 
+       lty = c(1, 2, 1), 
+       lwd = 2, cex = 0.8, bty = "n")
+```
+
+## Porównanie modelii:
+
+Najlepsza ogólna wydajność: Model SVM z jądrem radialnym uzyskał najwyższą dokładność (ok. 80%) i specyficzność (89%), co czyni go bardzo skutecznym w wykluczaniu cukrzycy u osób zdrowych.
+
+Najlepsza czułość diagnostyczna: Jeśli priorytetem jest wykrycie jak największej liczby przypadków cukrzycy (minimalizacja wyników fałszywie ujemnych), bezkonkurencyjny okazał się model Drzewa Decyzyjnego (Sensitivity = 85%). 
+
+Kluczowe zmienne: Wszystkie zastosowane techniki interpretowalności (PCP, PDP, SHAP) oraz miary ważności zmiennych (VIP) wskazują na te same cztery kluczowe czynniki ryzyka: liczba przebytych ciąży, poziom glukozy (Glucose), wskaźnik BMI oraz wiek (Age). Warto pamiętać jednak o tym, że PCP oraz SHAP odnosiły się do konkretnej wybranej pacjentki.
+
+## Podsumowanie 
+
+Przeprowadzona analiza porównawcza trzech algorytmów uczenia maszynowego-SVM, Drzewo Decyzyjne, Las Losowy, pozwoliła na sformułowanie następujących wniosków:
+
+1) Zróżnicowanie profilu diagnostycznego:
+
+- Model SVM (Radialne) osiągnął najwyższą ogólną dokładność (ok. 80%) oraz najwyższą specyficzność (89%). Oznacza to, że jest on najbardziej wiarygodny w potwierdzaniu braku choroby u osób zdrowych.
+
+- Drzewo Decyzyjne okazało się najbardziej użyteczne z medycznego punktu widzenia. Dzięki zastosowaniu balansowania danych (oversampling), uzyskało najwyższą czułość (85%). W diagnostyce cukrzycy jest to kluczowe, gdyż model ten najskuteczniej minimalizuje ryzyko błędnego uznania osoby chorej za zdrową.
+
+- Las Losowy wykazał się największą stabilnością predykcyjną, co potwierdza najwyższy wskaźnik AUC (0.865). Jest to model najbardziej zrównoważony, łączący dobrą czułość z wysoką precyzją.
+
+2) Kluczowe determinanty cukrzycy: Zastosowane metody interpretowalności (SHAP, PDP, VIP) zgodnie wskazały, że najważniejszymi czynnikami wpływającymi na występowanie cukrzycy w badanej grupie są:
+
+- Liczba przebytych ciąży
+
+- Poziom glukozy: Silny wzrost ryzyka powyżej 120-130 mg/dL.
+
+- Wskaźnik BMI: Wyraźna korelacja dodatnia między masą ciała a prawdopodobieństwem zachorowania.
+
+
+3) Wpływ przetwarzania danych: Zastosowanie techniki winsoryzacji pozwoliło na zachowanie cennych informacji przy jednoczesnym ograniczeniu wpływu wartości odstających. Ponadto, balansowanie zbioru metodą oversamplingu okazało się niezbędnym krokiem dla poprawy zdolności modeli do wykrywania przypadków pozytywnych, co widać szczególnie w wynikach modelu drzewa.
